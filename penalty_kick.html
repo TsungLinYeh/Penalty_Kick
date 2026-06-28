@@ -1,0 +1,646 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Penalty Kick</title>
+  <script src="https://cdn.jsdelivr.net/npm/phaser@3.60.0/dist/phaser.min.js"></script>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #111827;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      font-family: Arial, sans-serif;
+    }
+  </style>
+</head>
+<body>
+<script>
+const W = 800, H = 560;
+
+// Goal geometry
+const GOAL_CX   = W / 2;
+const GOAL_TOP  = 75;
+const GOAL_W    = 280;   // total width
+const GOAL_H    = 90;
+const GOAL_L    = GOAL_CX - GOAL_W / 2;
+const GOAL_R    = GOAL_CX + GOAL_W / 2;
+const GOAL_BOT  = GOAL_TOP + GOAL_H;
+
+// Ball start
+const BALL_X = W / 2, BALL_Y = 435;
+const MAX_DRAG = 130;
+
+class GameScene extends Phaser.Scene {
+  constructor() { super('Game'); }
+
+  create() {
+    this.goals     = 0;
+    this.total     = 5;
+    this.kicksDone = 0;
+    this.phase     = 'idle'; // idle | dragging | flying | result | over
+
+    this._buildField();
+    this._buildGoal();
+    this._buildUI();
+    this._buildBall();
+    this._buildKeeper();
+    this._buildAimGraphics();
+
+    // Input
+    this.input.on('pointerdown', this._onDown, this);
+    this.input.on('pointermove', this._onMove, this);
+    this.input.on('pointerup',   this._onUp,   this);
+  }
+
+  // ─── Field ───────────────────────────────────────────────────────────────
+
+  _buildField() {
+    const g = this.add.graphics();
+
+    // Grass stripes
+    const stripeColors = [0x2d8a4e, 0x287a45];
+    for (let i = 0; i < W; i += 60) {
+      g.fillStyle(stripeColors[Math.floor(i / 60) % 2]);
+      g.fillRect(i, 0, 60, H);
+    }
+
+    // Penalty area box
+    g.lineStyle(2, 0xffffff, 0.45);
+    g.strokeRect(GOAL_CX - 200, GOAL_TOP - 10, 400, 290);
+
+    // Goal area box
+    g.lineStyle(2, 0xffffff, 0.3);
+    g.strokeRect(GOAL_CX - 110, GOAL_TOP - 10, 220, 100);
+
+    // Penalty spot
+    g.fillStyle(0xffffff, 0.7);
+    g.fillCircle(BALL_X, BALL_Y, 5);
+  }
+
+  _buildGoal() {
+    const g = this.add.graphics();
+
+    // Net background (subtle)
+    g.fillStyle(0xffffff, 0.08);
+    g.fillRect(GOAL_L, GOAL_TOP, GOAL_W, GOAL_H);
+
+    // Net grid lines
+    g.lineStyle(1, 0xffffff, 0.18);
+    for (let x = GOAL_L + 20; x < GOAL_R; x += 20) {
+      g.lineBetween(x, GOAL_TOP, x, GOAL_BOT);
+    }
+    for (let y = GOAL_TOP + 15; y < GOAL_BOT; y += 15) {
+      g.lineBetween(GOAL_L, y, GOAL_R, y);
+    }
+
+    // Posts — inner faces sit exactly on GOAL_L / GOAL_R so visual opening == trigger area
+    const P = 8; // post thickness
+    const postColor = 0xf0f0f0;
+    g.fillStyle(postColor);
+    g.fillRect(GOAL_L - P, GOAL_TOP - P, P, GOAL_H + P);       // left post  (inner face = GOAL_L)
+    g.fillRect(GOAL_R,     GOAL_TOP - P, P, GOAL_H + P);       // right post (inner face = GOAL_R)
+    g.fillRect(GOAL_L - P, GOAL_TOP - P, GOAL_W + P * 2, P);  // crossbar   (inner bottom = GOAL_TOP)
+
+    // Post shadows for depth
+    g.fillStyle(0x000000, 0.2);
+    g.fillRect(GOAL_L,     GOAL_TOP - P, 3, GOAL_H + P);
+    g.fillRect(GOAL_R + P - 3, GOAL_TOP - P, 3, GOAL_H + P);
+
+  }
+
+  _buildUI() {
+    // Score panel background
+    this.add.rectangle(W / 2, 22, 280, 36, 0x000000, 0.5).setOrigin(0.5);
+
+    this.scoreTxt = this.add.text(W / 2, 22,
+      this._scoreLabel(), {
+        fontSize: '20px', fill: '#ffffff',
+        fontFamily: 'Arial', fontStyle: 'bold'
+      }).setResolution(DPR).setOrigin(0.5);
+
+    // Power bar frame
+    this.add.rectangle(W - 28, H / 2, 22, 204, 0x000000, 0.5).setOrigin(0.5);
+    this.add.rectangle(W - 28, H / 2, 18, 200, 0x333333).setOrigin(0.5);
+    this.powerFill = this.add.rectangle(W - 28, H / 2 + 100, 18, 200, 0x44dd44)
+      .setOrigin(0.5, 1).setScale(1, 0);
+    this.add.text(W - 28, H / 2 - 114, 'PWR', {
+      fontSize: '11px', fill: '#aaaaaa', fontFamily: 'Arial'
+    }).setResolution(DPR).setOrigin(0.5);
+
+    // Hint text
+    this.hintTxt = this.add.text(W / 2, H - 25,
+      'Click and drag the ball to aim — release to shoot', {
+        fontSize: '16px', fill: '#dddddd', fontFamily: 'Arial'
+      }).setResolution(DPR).setOrigin(0.5);
+  }
+
+  _buildBall() {
+    const g = this.add.graphics();
+    g.setDepth(5);
+    this.ballGfx = g;
+    this._drawBall(BALL_X, BALL_Y, 1);
+
+    // Invisible hit zone for drag
+    this.ballZone = this.add.zone(BALL_X, BALL_Y, 60, 60).setInteractive();
+  }
+
+  _drawBall(x, y, scale) {
+    const g = this.ballGfx;
+    g.clear();
+    const r = 16 * scale;
+    g.fillStyle(0xfafafa);
+    g.fillCircle(x, y, r);
+    // Black pentagon patches
+    g.fillStyle(0x111111);
+    g.fillCircle(x, y - r * 0.4, r * 0.28);
+    g.fillCircle(x - r * 0.5, y + r * 0.2, r * 0.22);
+    g.fillCircle(x + r * 0.5, y + r * 0.2, r * 0.22);
+    // Shine
+    g.fillStyle(0xffffff, 0.55);
+    g.fillCircle(x - r * 0.3, y - r * 0.35, r * 0.18);
+  }
+
+  _buildKeeper() {
+    // Body
+    this.keeperGfx = this.add.graphics();
+    this.keeperX   = GOAL_CX;
+    this.keeperY   = GOAL_BOT - 18;
+    this._drawKeeper(this.keeperX, this.keeperY);
+  }
+
+  _drawKeeper(x, y) {
+    const g = this.keeperGfx;
+    g.clear();
+    // Jersey (orange)
+    g.fillStyle(0xff6600);
+    g.fillRoundedRect(x - 20, y - 18, 40, 32, 6);
+    // Arms extended
+    g.fillStyle(0xff6600);
+    g.fillRect(x - 38, y - 14, 18, 10);
+    g.fillRect(x + 20, y - 14, 18, 10);
+    // Gloves
+    g.fillStyle(0xffcc00);
+    g.fillCircle(x - 40, y - 9, 9);
+    g.fillCircle(x + 40, y - 9, 9);
+    // Head
+    g.fillStyle(0xf5c5a0);
+    g.fillCircle(x, y - 28, 13);
+    // Hair
+    g.fillStyle(0x442200);
+    g.fillRect(x - 11, y - 42, 22, 8);
+    // Shorts
+    g.fillStyle(0x002255);
+    g.fillRect(x - 14, y + 12, 12, 16);
+    g.fillRect(x + 2,  y + 12, 12, 16);
+  }
+
+  _buildAimGraphics() {
+    this.aimGfx  = this.add.graphics();
+    this.dragPos = null;
+  }
+
+  // ─── Input ───────────────────────────────────────────────────────────────
+
+  _onDown(ptr) {
+    if (this.phase !== 'idle') return;
+    const dx = ptr.x - BALL_X, dy = ptr.y - BALL_Y;
+    if (Math.hypot(dx, dy) > 50) return;
+    this.phase   = 'dragging';
+    this.dragPos = { x: ptr.x, y: ptr.y };
+  }
+
+  _onMove(ptr) {
+    if (this.phase !== 'dragging') return;
+    this.dragPos = { x: ptr.x, y: ptr.y };
+    this._updateAim(ptr);
+  }
+
+  _onUp(ptr) {
+    if (this.phase !== 'dragging') return;
+    this.aimGfx.clear();
+    this.powerFill.setScale(1, 0);
+
+    const dx    = BALL_X - ptr.x;
+    const dy    = BALL_Y - ptr.y;
+    const power = Math.min(Math.hypot(dx, dy), MAX_DRAG);
+
+    if (power < 18) { this.phase = 'idle'; this._drawBall(BALL_X, BALL_Y, 1); return; }
+    this._shoot(dx, dy, power);
+  }
+
+  _updateAim(ptr) {
+    const dx    = BALL_X - ptr.x;
+    const dy    = BALL_Y - ptr.y;
+    const power = Math.min(Math.hypot(dx, dy), MAX_DRAG);
+    const pct   = power / MAX_DRAG;
+
+    // Power bar color
+    const color = pct < 0.4 ? 0x44dd44 : pct < 0.75 ? 0xffaa00 : 0xff3333;
+    this.powerFill.setFillStyle(color);
+    this.powerFill.setScale(1, pct);
+
+    // Aim line
+    const ang = Math.atan2(dy, dx);
+    const tipX = BALL_X + Math.cos(ang) * (power * 0.6);
+    const tipY = BALL_Y + Math.sin(ang) * (power * 0.6);
+
+    const g = this.aimGfx;
+    g.clear();
+
+    // Dashed line
+    g.lineStyle(2, 0xffff55, 0.8);
+    const steps = 8;
+    for (let i = 0; i < steps; i++) {
+      if (i % 2 === 0) {
+        g.lineBetween(
+          BALL_X + (tipX - BALL_X) * (i / steps),
+          BALL_Y + (tipY - BALL_Y) * (i / steps),
+          BALL_X + (tipX - BALL_X) * ((i + 0.7) / steps),
+          BALL_Y + (tipY - BALL_Y) * ((i + 0.7) / steps)
+        );
+      }
+    }
+
+    // Arrowhead
+    const hLen = 14;
+    g.fillStyle(0xffff55, 0.9);
+    g.fillTriangle(
+      tipX + Math.cos(ang) * hLen, tipY + Math.sin(ang) * hLen,
+      tipX + Math.cos(ang + 2.4) * hLen * 0.55, tipY + Math.sin(ang + 2.4) * hLen * 0.55,
+      tipX + Math.cos(ang - 2.4) * hLen * 0.55, tipY + Math.sin(ang - 2.4) * hLen * 0.55
+    );
+
+    // Ball ghost at drag position
+    this._drawBall(BALL_X, BALL_Y, 1);
+  }
+
+  // ─── Shoot ───────────────────────────────────────────────────────────────
+
+  _shoot(dx, dy, power) {
+    this.phase = 'flying';
+    this.kicksDone++;
+    this.hintTxt.setText('');
+
+    const pct  = power / MAX_DRAG;
+    const norm = Math.hypot(dx, dy);
+    const nx   = dx / norm, ny = dy / norm;
+
+    // Where the ball ends up (projected into/past the goal area)
+    const dist  = 340 + pct * 80;
+    const destX = BALL_X + nx * dist;
+    const destY = BALL_Y + ny * dist;
+
+    // ── Goalkeeper AI ──
+    // Which third of the goal is ball aimed at?
+    const third = destX < GOAL_CX - 55 ? 'left'
+                : destX > GOAL_CX + 55 ? 'right'
+                : 'center';
+
+    const rand = Math.random();
+    let keepDest;
+    // 65% chance keeper guesses right
+    if (rand < 0.65) {
+      keepDest = third === 'left'  ? GOAL_L + 40
+               : third === 'right' ? GOAL_R - 40
+               : GOAL_CX;
+    } else {
+      // Wrong way
+      keepDest = third === 'left'  ? GOAL_R - 40
+               : third === 'right' ? GOAL_L + 40
+               : (Math.random() < 0.5 ? GOAL_L + 40 : GOAL_R - 40);
+    }
+
+    // ── Goal detection via goal-line crossing ──
+    const gloveY    = this.keeperY - 9;
+    const tGoalLine = ny < 0 ? (GOAL_BOT - BALL_Y) / ny : Infinity;
+    const crossX    = BALL_X + nx * tGoalLine;
+    const inGoalX   = crossX > GOAL_L && crossX < GOAL_R;
+    const isGoal    = inGoalX && isFinite(tGoalLine);
+
+    const keeperReach = 52;
+    const DEBUG_NO_KEEPER = true;  // ← set false to re-enable keeper
+    const willSave    = !DEBUG_NO_KEEPER && isGoal && Math.abs(keepDest - crossX) < keeperReach;
+    const actualGoal  = isGoal && !willSave;
+
+    // ── Ball destination ──
+    const ballDuration = 550 + (1 - pct) * 150;
+    let ballDestX, ballDestY, tStop, actualDur, entrySpeed = 0;
+
+    if (willSave) {
+      tStop     = Math.min((gloveY - BALL_Y) / (destY - BALL_Y), 0.97);
+      ballDestX = BALL_X + (destX - BALL_X) * tStop;
+      ballDestY = gloveY;
+      actualDur = Math.round(ballDuration * tStop);
+      this._animateBall(BALL_X, BALL_Y, ballDestX, ballDestY, actualDur, true, tStop);
+
+    } else if (actualGoal) {
+      // Fly to the goal-line entry point, then bounce inside the net
+      const entryX  = Math.max(GOAL_L + 2, Math.min(GOAL_R - 2, crossX));
+      const entryY  = GOAL_BOT - 2;
+      tStop         = Math.min(tGoalLine / dist, 1);
+      actualDur     = Math.round(ballDuration * tStop);
+      const entryScale = Math.max(1 - tStop * 0.65, 0.35);
+
+      // Compute actual pixel speed at the goal line so bounce phase starts at the same speed
+      const entryDist = Math.hypot(entryX - BALL_X, entryY - BALL_Y);
+      entrySpeed = (entryDist / actualDur) * 1000;  // px / s
+
+      // Linear easing on flight so ball doesn't decelerate before the goal line
+      this._animateBall(BALL_X, BALL_Y, entryX, entryY, actualDur, false, tStop, () => {
+        this._animateBounce(entryX, entryY, nx, ny, entrySpeed, entryScale);
+      }, 'Linear');
+
+    } else {
+      tStop     = 1;
+      ballDestX = destX;
+      ballDestY = destY;
+      actualDur = ballDuration;
+      this._animateBall(BALL_X, BALL_Y, ballDestX, ballDestY, actualDur, false, tStop);
+    }
+
+    // Keeper: move directly to crossX on a save, otherwise dive to prediction
+    const actualKeepDest = willSave ? crossX : keepDest;
+    this.time.delayedCall(willSave ? 80 : 120, () => {
+      this.tweens.add({
+        targets: { x: this.keeperX },
+        x: actualKeepDest,
+        duration: willSave ? 420 : 380,
+        ease: 'Power3',
+        onUpdate: (tw) => {
+          const val = tw.targets[0].x;
+          this.keeperX = val;
+          this._drawKeeper(val, this.keeperY);
+        }
+      });
+    });
+
+    // Check result — for goals add estimated bounce time
+    const resultDelay = actualGoal
+      ? actualDur + this._estimateBounceDur(entrySpeed) + 80
+      : actualDur + 60;
+    this.time.delayedCall(resultDelay, () => {
+      this._checkResult(actualGoal, willSave);
+    });
+  }
+
+  _estimateBounceDur(startSpeed) {
+    // Estimate total bounce duration in ms given initial speed (px/s)
+    const DAMPING    = 0.45;
+    const STOP_SPEED = 40;
+    const AVG_DIST   = 70;
+    let speed = startSpeed, dur = 0;
+    while (speed > STOP_SPEED) {
+      dur  += (AVG_DIST / speed) * 1000;
+      speed *= DAMPING;
+    }
+    return Math.round(dur);
+  }
+
+  _animateBounce(startX, startY, vx, vy, startSpeed, scale) {
+    const DAMPING    = 0.45;
+    const STOP_SPEED = 40;
+
+    let cx = startX, cy = startY;
+    let dvx = vx, dvy = vy;
+    let speed = startSpeed;
+
+    const doSegment = () => {
+      if (speed <= STOP_SPEED) {
+        this._drawBall(cx, cy, scale);  // final resting frame
+        return;
+      }
+
+      // Find next wall — bottom is open so ball can exit through the goal line
+      const tL = dvx < 0 ? (GOAL_L   - cx) / dvx : Infinity;
+      const tR = dvx > 0 ? (GOAL_R   - cx) / dvx : Infinity;
+      const tT = dvy < 0 ? (GOAL_TOP - cy) / dvy : Infinity;
+
+      const tWall = Math.min(tL, tR, tT);
+      if (!isFinite(tWall) || tWall <= 0.001) {
+        this._drawBall(cx, cy, scale);
+        return;
+      }
+
+      const nx2 = cx + dvx * tWall;
+      const ny2 = cy + dvy * tWall;
+
+      // If ball would exit through the bottom, animate it out and stop
+      if (ny2 > GOAL_BOT) {
+        const tExit   = (GOAL_BOT - cy) / dvy;
+        const exitX   = cx + dvx * tExit;
+        const exitDist = Math.hypot(exitX - cx, GOAL_BOT - cy);
+        const exitDur  = Math.round((exitDist / speed) * 1000);
+        const fromX = cx, fromY = cy;
+        const obj   = { t: 0 };
+        this.tweens.add({
+          targets: obj, t: 1, duration: exitDur, ease: 'Linear',
+          onUpdate: () => {
+            this._drawBall(
+              fromX + (exitX - fromX) * obj.t,
+              fromY + (GOAL_BOT - fromY) * obj.t,
+              scale
+            );
+          }
+        });
+        return;
+      }
+
+      const ex = Math.max(GOAL_L + 2, Math.min(GOAL_R - 2, nx2));
+      const ey = Math.max(GOAL_TOP + 2, ny2);
+
+      const segDist = Math.hypot(nx2 - cx, ny2 - cy);
+      const segDur  = Math.round((segDist / speed) * 1000);
+
+      const fromX = cx, fromY = cy;
+      const obj   = { t: 0 };
+
+      this.tweens.add({
+        targets: obj,
+        t: 1,
+        duration: segDur,
+        ease: 'Linear',
+        onUpdate: () => {
+          this._drawBall(
+            fromX + (ex - fromX) * obj.t,
+            fromY + (ey - fromY) * obj.t,
+            scale
+          );
+        },
+        onComplete: () => {
+          cx = ex; cy = ey;
+
+          // Reflect off the wall that was hit
+          if (tL <= tR && tL <= tT)      dvx = -dvx;  // left post
+          else if (tR <= tL && tR <= tT) dvx = -dvx;  // right post
+          else                            dvy = -dvy;  // crossbar
+
+          speed *= DAMPING;
+          doSegment();
+        }
+      });
+    };
+
+    doSegment();
+  }
+
+  _animateBall(x0, y0, x1, y1, dur, willSave, tStop = 1, onComplete = null, ease = 'Power2') {
+    const obj = { t: 0 };
+    this.tweens.add({
+      targets: obj,
+      t: 1,
+      duration: dur,
+      ease,
+      onUpdate: () => {
+        const t  = obj.t;
+        const cx = x0 + (x1 - x0) * t;
+        const cy = y0 + (y1 - y0) * t;
+        const minScale = willSave ? 0.55 : 0.3;
+        const scale    = Math.max(1 - t * tStop * 0.65, minScale);
+        this._drawBall(cx, cy, scale);
+      },
+      onComplete: () => {
+        if (willSave) {
+          const catchObj = { s: 0.55 };
+          this.tweens.add({
+            targets: catchObj, s: 0.65, duration: 80, yoyo: true,
+            ease: 'Sine.easeOut',
+            onUpdate:  () => this._drawBall(x1, y1, catchObj.s),
+            onComplete:() => this._drawBall(x1, y1, 0.55),
+          });
+        } else if (onComplete) {
+          onComplete();
+        }
+      }
+    });
+  }
+
+  _checkResult(actualGoal, willSave) {
+    if (actualGoal) {
+      this.goals++;
+      this.scoreTxt.setText(this._scoreLabel());
+      this._flash(0x44ff44);
+      this._popup('GOAL! ⚽', '#44ff88');
+    } else if (willSave) {
+      this._flash(0xff6600);
+      this._popup('SAVED! 🧤', '#ffaa44');
+    } else {
+      this._flash(0xff2222);
+      this._popup('MISS!', '#ff5555');
+    }
+
+    const delay = 1400;
+    this.time.delayedCall(delay, () => {
+      if (this.kicksDone >= this.total) {
+        this._endScreen();
+      } else {
+        this._reset();
+      }
+    });
+  }
+
+  _flash(color) {
+    const flash = this.add.rectangle(W / 2, H / 2, W, H, color, 0.28);
+    this.tweens.add({
+      targets: flash, alpha: 0, duration: 600,
+      onComplete: () => flash.destroy()
+    });
+  }
+
+  _popup(text, color) {
+    const t = this.add.text(W / 2, H / 2 - 20, text, {
+      fontSize: '56px', fill: color, fontFamily: 'Arial', fontStyle: 'bold',
+      stroke: '#000000', strokeThickness: 5
+    }).setResolution(DPR).setOrigin(0.5).setDepth(10);
+
+    this.tweens.add({
+      targets: t, y: H / 2 - 100, alpha: 0,
+      duration: 1200, ease: 'Power2',
+      onComplete: () => t.destroy()
+    });
+  }
+
+  _reset() {
+    this._drawBall(BALL_X, BALL_Y, 1);
+    this.keeperX = GOAL_CX;
+    this._drawKeeper(GOAL_CX, this.keeperY);
+    this.phase = 'idle';
+    this.hintTxt.setText('Click and drag the ball to aim — release to shoot');
+  }
+
+  _endScreen() {
+    const ratings = ['Tough day...', 'Keep practicing!', 'Getting there!', 'Not bad!', 'Sharp shooting!', '★ Perfect! ★'];
+    const msg     = ratings[Math.min(this.goals, 5)];
+
+    // Dark overlay
+    this.add.rectangle(W / 2, H / 2, W, H, 0x000000, 0.72).setDepth(20);
+
+    this.add.text(W / 2, H / 2 - 100, 'FULL TIME', {
+      fontSize: '46px', fill: '#ffffff', fontFamily: 'Arial', fontStyle: 'bold',
+      stroke: '#000000', strokeThickness: 4
+    }).setResolution(DPR).setOrigin(0.5).setDepth(21);
+
+    this.add.text(W / 2, H / 2 - 30, `${this.goals} / ${this.total} Goals`, {
+      fontSize: '40px', fill: '#ffdd00', fontFamily: 'Arial', fontStyle: 'bold'
+    }).setResolution(DPR).setOrigin(0.5).setDepth(21);
+
+    this.add.text(W / 2, H / 2 + 25, msg, {
+      fontSize: '26px', fill: '#aaddff', fontFamily: 'Arial'
+    }).setResolution(DPR).setOrigin(0.5).setDepth(21);
+
+    const btn = this.add.text(W / 2, H / 2 + 95, '  Play Again  ', {
+      fontSize: '22px', fill: '#ffffff', fontFamily: 'Arial', fontStyle: 'bold',
+      backgroundColor: '#1d4ed8', padding: { x: 24, y: 12 }
+    }).setResolution(DPR).setOrigin(0.5).setDepth(21).setInteractive({ useHandCursor: true });
+
+    btn.on('pointerover', () => btn.setStyle({ backgroundColor: '#2563eb' }));
+    btn.on('pointerout',  () => btn.setStyle({ backgroundColor: '#1d4ed8' }));
+    btn.on('pointerdown', () => this.scene.restart());
+  }
+
+  _scoreLabel() {
+    const kicks = this.total - this.kicksDone;
+    return `⚽ ${this.goals}  |  Kicks left: ${kicks}`;
+  }
+}
+
+const DPR = window.devicePixelRatio || 1;
+
+const game = new Phaser.Game({
+  type:            Phaser.AUTO,
+  width:           W,
+  height:          H,
+  backgroundColor: '#111827',
+  scene:           GameScene,
+  parent:          document.body,
+  scale: {
+    mode:       Phaser.Scale.FIT,
+    autoCenter: Phaser.Scale.CENTER_BOTH,
+    zoom:       DPR,
+  },
+  render: {
+    antialias: true,
+  },
+});
+
+// After boot: read actual canvas dimensions and show debug info
+game.events.once('ready', () => {
+  const c = game.canvas;
+  // Force CSS size back to logical pixels so zoom doesn't make it huge
+  c.style.width  = W + 'px';
+  c.style.height = H + 'px';
+
+  const info = document.createElement('div');
+  info.style.cssText =
+    'position:fixed;bottom:8px;right:8px;color:#0f0;font:11px monospace;' +
+    'background:rgba(0,0,0,.6);padding:4px 8px;border-radius:4px;z-index:9999;';
+  info.textContent =
+    `canvas: ${c.width} × ${c.height}px  |  DPR: ${DPR}`;
+  document.body.appendChild(info);
+});
+</script>
+</body>
+</html>
