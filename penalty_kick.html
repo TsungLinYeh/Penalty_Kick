@@ -322,7 +322,7 @@ class GameScene extends Phaser.Scene {
     const isGoal    = inGoalX && isFinite(tGoalLine);
 
     const keeperReach = 52;
-    const DEBUG_NO_KEEPER = true;  // ← set false to re-enable keeper
+    const DEBUG_NO_KEEPER = false;
     const willSave    = !DEBUG_NO_KEEPER && isGoal && Math.abs(keepDest - crossX) < keeperReach;
     const actualGoal  = isGoal && !willSave;
 
@@ -343,15 +343,13 @@ class GameScene extends Phaser.Scene {
       const entryY  = GOAL_BOT - 2;
       tStop         = Math.min(tGoalLine / dist, 1);
       actualDur     = Math.round(ballDuration * tStop);
-      const entryScale = Math.max(1 - tStop * 0.65, 0.35);
-
       // Compute actual pixel speed at the goal line so bounce phase starts at the same speed
       const entryDist = Math.hypot(entryX - BALL_X, entryY - BALL_Y);
       entrySpeed = (entryDist / actualDur) * 1000;  // px / s
 
       // Linear easing on flight so ball doesn't decelerate before the goal line
       this._animateBall(BALL_X, BALL_Y, entryX, entryY, actualDur, false, tStop, () => {
-        this._animateBounce(entryX, entryY, nx, ny, entrySpeed, entryScale);
+        this._animateBounce(entryX, entryY, nx, ny, entrySpeed * 0.45);
       }, 'Linear');
 
     } else {
@@ -400,9 +398,9 @@ class GameScene extends Phaser.Scene {
     return Math.round(dur);
   }
 
-  _animateBounce(startX, startY, vx, vy, startSpeed, scale) {
-    const DAMPING    = 0.45;
-    const STOP_SPEED = 40;
+  _animateBounce(startX, startY, vx, vy, startSpeed) {
+    const DAMPING    = 0.55;
+    const STOP_SPEED = 30;
 
     let cx = startX, cy = startY;
     let dvx = vx, dvy = vy;
@@ -410,7 +408,7 @@ class GameScene extends Phaser.Scene {
 
     const doSegment = () => {
       if (speed <= STOP_SPEED) {
-        this._drawBall(cx, cy, scale);  // final resting frame
+        this._drawBall(cx, cy, 1);
         return;
       }
 
@@ -421,29 +419,29 @@ class GameScene extends Phaser.Scene {
 
       const tWall = Math.min(tL, tR, tT);
       if (!isFinite(tWall) || tWall <= 0.001) {
-        this._drawBall(cx, cy, scale);
+        this._drawBall(cx, cy, 1);
         return;
       }
 
       const nx2 = cx + dvx * tWall;
       const ny2 = cy + dvy * tWall;
 
-      // If ball would exit through the bottom, animate it out and stop
+      // If ball would exit through the bottom, fly out and decelerate to a stop
       if (ny2 > GOAL_BOT) {
-        const tExit   = (GOAL_BOT - cy) / dvy;
-        const exitX   = cx + dvx * tExit;
-        const exitDist = Math.hypot(exitX - cx, GOAL_BOT - cy);
-        const exitDur  = Math.round((exitDist / speed) * 1000);
+        const norm  = Math.hypot(dvx, dvy);
+        const dirX  = dvx / norm, dirY = dvy / norm;
+        const flyDist = speed * 0.15;
+        const flyEndX = cx + dirX * flyDist;
+        const flyEndY = cy + dirY * flyDist;
+        const flyDur  = Math.round((flyDist / speed) * 3000);
         const fromX = cx, fromY = cy;
         const obj   = { t: 0 };
         this.tweens.add({
-          targets: obj, t: 1, duration: exitDur, ease: 'Linear',
+          targets: obj, t: 1, duration: flyDur, ease: 'Power4.easeOut',
           onUpdate: () => {
             this._drawBall(
-              fromX + (exitX - fromX) * obj.t,
-              fromY + (GOAL_BOT - fromY) * obj.t,
-              scale
-            );
+              fromX + (flyEndX - fromX) * obj.t,
+              fromY + (flyEndY - fromY) * obj.t, 1);
           }
         });
         return;
@@ -462,21 +460,18 @@ class GameScene extends Phaser.Scene {
         targets: obj,
         t: 1,
         duration: segDur,
-        ease: 'Linear',
+        ease: 'Sine.easeOut',
         onUpdate: () => {
           this._drawBall(
             fromX + (ex - fromX) * obj.t,
-            fromY + (ey - fromY) * obj.t,
-            scale
-          );
+            fromY + (ey - fromY) * obj.t, 1);
         },
         onComplete: () => {
           cx = ex; cy = ey;
 
-          // Reflect off the wall that was hit
-          if (tL <= tR && tL <= tT)      dvx = -dvx;  // left post
-          else if (tR <= tL && tR <= tT) dvx = -dvx;  // right post
-          else                            dvy = -dvy;  // crossbar
+          if (tL <= tR && tL <= tT)      dvx = -dvx;
+          else if (tR <= tL && tR <= tT) dvx = -dvx;
+          else                            dvy = -dvy;
 
           speed *= DAMPING;
           doSegment();
@@ -498,9 +493,7 @@ class GameScene extends Phaser.Scene {
         const t  = obj.t;
         const cx = x0 + (x1 - x0) * t;
         const cy = y0 + (y1 - y0) * t;
-        const minScale = willSave ? 0.55 : 0.3;
-        const scale    = Math.max(1 - t * tStop * 0.65, minScale);
-        this._drawBall(cx, cy, scale);
+        this._drawBall(cx, cy, 1);
       },
       onComplete: () => {
         if (willSave) {
